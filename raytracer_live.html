@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Advanced Web Ray Tracer (Live)</title>
+    <style>
+        body { background: #1a1a1a; display: flex; flex-direction: column; justify-content: center; align-items: center; height: 100vh; color: white; font-family: sans-serif; margin: 0; }
+        canvas { border: 2px solid #569cd6; }
+        #status { margin-top: 10px; font-family: monospace; }
+    </style>
+</head>
+<body>
+    <h1>Advanced Ray Tracer</h1>
+    <p>Rendering reflections, shadows, and a checkerboard floor.</p>
+    <canvas id="canvas"></canvas>
+    <div id="status">Initializing...</div>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const statusDiv = document.getElementById('status');
+    const width = 640, height = 480;
+    canvas.width = width; canvas.height = height;
+
+    // --- Vector Math Lib ---
+    const Vec3 = {
+        add: (a, b) => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }),
+        sub: (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }),
+        scale: (v, s) => ({ x: v.x * s, y: v.y * s, z: v.z * s }),
+        dot: (a, b) => a.x * b.x + a.y * b.y + a.z * b.z,
+        length: v => Math.sqrt(Vec3.dot(v, v)),
+        normalize: v => Vec3.scale(v, 1 / Vec3.length(v)),
+        reflect: (I, N) => Vec3.sub(I, Vec3.scale(N, 2 * Vec3.dot(I, N)))
+    };
+
+    // --- Scene Definition ---
+    const spheres = [
+        { center: {x: 0, y: -1, z: 3}, radius: 1, color: {x: 1, y: 0, z: 0}, specular: 500, reflective: 0.2 },
+        { center: {x: -2, y: 0, z: 4}, radius: 1, color: {x: 0.2, y: 1, z: 0.2}, specular: 500, reflective: 0.3 },
+        { center: {x: 2, y: 0, z: 4}, radius: 1, color: {x: 0.2, y: 0.2, z: 1}, specular: 10, reflective: 0.4 },
+        { center: {x: 0, y: -10001, z: 0}, radius: 10000, color: {x: 1, y: 1, z: 1}, specular: 1000, reflective: 0.5 }
+    ];
+    const lights = [
+        { pos: {x: -5, y: 5, z: -5}, color: {x: 1, y: 1, z: 1} },
+        { pos: {x: 5, y: 10, z: -5}, color: {x: 0.5, y: 0.5, z: 1} }
+    ];
+
+    function intersect(ray, sphere) {
+        const oc = Vec3.sub(ray.origin, sphere.center);
+        const b = 2 * Vec3.dot(oc, ray.direction);
+        const c = Vec3.dot(oc, oc) - sphere.radius * sphere.radius;
+        const disc = b * b - 4 * c;
+        if (disc < 0) return Infinity;
+        return (-b - Math.sqrt(disc)) / 2;
+    }
+
+    function castRay(ray, depth) {
+        if (depth > 4) return { x: 0, y: 0, z: 0 };
+
+        let closest_t = Infinity, hitSphere = null;
+        for (const sphere of spheres) {
+            const t = intersect(ray, sphere);
+            if (t > 0.001 && t < closest_t) {
+                closest_t = t;
+                hitSphere = sphere;
+            }
+        }
+
+        if (!hitSphere) return { x: 0.2, y: 0.7, z: 0.8 };
+
+        const hitPoint = Vec3.add(ray.origin, Vec3.scale(ray.direction, closest_t));
+        const normal = Vec3.normalize(Vec3.sub(hitPoint, hitSphere.center));
+        const viewDir = Vec3.scale(ray.direction, -1);
+        
+        let materialColor = hitSphere.color;
+        if (hitSphere.radius > 1000) {
+            const checker = (Math.floor(hitPoint.x) + Math.floor(hitPoint.z)) & 1;
+            materialColor = checker ? {x: 0.1, y: 0.1, z: 0.1} : {x: 1, y: 1, z: 1};
+        }
+
+        let totalLight = { x: 0, y: 0, z: 0 };
+        for (const light of lights) {
+            const lightDir = Vec3.normalize(Vec3.sub(light.pos, hitPoint));
+            const shadowRay = { origin: Vec3.add(hitPoint, Vec3.scale(normal, 0.001)), direction: lightDir };
+            let inShadow = false;
+            for (const sphere of spheres) {
+                if (intersect(shadowRay, sphere) < Vec3.length(Vec3.sub(light.pos, hitPoint))) {
+                    inShadow = true; break;
+                }
+            }
+            if (inShadow) continue;
+            
+            const diffuse = Math.max(0, Vec3.dot(normal, lightDir));
+            const reflectDir = Vec3.reflect(Vec3.scale(lightDir, -1), normal);
+            const specular = Math.pow(Math.max(0, Vec3.dot(reflectDir, viewDir)), hitSphere.specular);
+            
+            totalLight.x += light.color.x * (diffuse * materialColor.x + specular);
+            totalLight.y += light.color.y * (diffuse * materialColor.y + specular);
+            totalLight.z += light.color.z * (diffuse * materialColor.z + specular);
+        }
+        
+        const reflectedColor = hitSphere.reflective > 0 ? castRay({
+            origin: Vec3.add(hitPoint, Vec3.scale(normal, 0.001)),
+            direction: Vec3.reflect(ray.direction, normal)
+        }, depth + 1) : { x: 0, y: 0, z: 0 };
+        
+        const finalColor = {
+            x: totalLight.x * (1 - hitSphere.reflective) + reflectedColor.x * hitSphere.reflective,
+            y: totalLight.y * (1 - hitSphere.reflective) + reflectedColor.y * hitSphere.reflective,
+            z: totalLight.z * (1 - hitSphere.reflective) + reflectedColor.z * hitSphere.reflective
+        };
+        return finalColor;
+    }
+
+    // --- THIS IS THE NEW, CORRECTED RENDER FUNCTION ---
+    async function renderAsync() {
+        const imageData = ctx.createImageData(width, height);
+        const cameraOrigin = { x: 0, y: 0, z: -1 };
+        
+        let currentRow = 0;
+
+        function renderRow() {
+            statusDiv.textContent = `Rendering line ${currentRow + 1} of ${height}...`;
+
+            for (let i = 0; i < width; i++) {
+                const x = (2 * (i + 0.5) / width - 1) * Math.tan(Math.PI / 4) * width / height;
+                const y = -(2 * (currentRow + 0.5) / height - 1) * Math.tan(Math.PI / 4);
+                const rayDir = Vec3.normalize({ x, y, z: 1 });
+                const color = castRay({ origin: cameraOrigin, direction: rayDir }, 0);
+                const idx = (currentRow * width + i) * 4;
+                imageData.data[idx] = Math.min(1, color.x) * 255;
+                imageData.data[idx+1] = Math.min(1, color.y) * 255;
+                imageData.data[idx+2] = Math.min(1, color.z) * 255;
+                imageData.data[idx+3] = 255;
+            }
+            
+            // Put the image data on the canvas after each row
+            ctx.putImageData(imageData, 0, 0);
+
+            currentRow++;
+            if (currentRow < height) {
+                // Ask the browser to run this function again when it's ready
+                requestAnimationFrame(renderRow);
+            } else {
+                statusDiv.textContent = "Done!";
+            }
+        }
+        
+        // Start the rendering process
+        renderRow();
+    }
+
+    renderAsync();
+</script>
+
+</body>
+</html>
